@@ -1,0 +1,16 @@
+@echo off
+chcp 65001 >nul
+cd /d "%~dp0"
+echo 上傳庭上見到 GitHub...
+if not exist .git git init
+git config user.name "ray0904xlx"
+git config user.email "ray0904xlx@users.noreply.github.com"
+git add .
+git commit -m "庭上見：第5組 F11/F13 單人模擬法庭"
+git branch -M main
+git remote remove origin 2>nul
+git remote add origin https://github.com/ray0904xlx/tingshangjian-g5.git
+git push -u origin main
+echo.
+echo 完成後可以關掉這個視窗。
+pause

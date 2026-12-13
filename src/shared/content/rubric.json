@@ -1,0 +1,9 @@
+{
+  "version": "v1（權重為初版，需求訪談後由法律系所師生協助調整）",
+  "items": [
+    { "key": "procedure", "label": "程序正確度", "weight": 30, "description": "是否在正確階段做正確的事；發言時機、稱謂、禮儀是否恰當。" },
+    { "key": "issues", "label": "爭點掌握", "weight": 25, "description": "是否抓住核心爭點，而非情緒性發言。" },
+    { "key": "evidence", "label": "證據運用", "weight": 25, "description": "主張是否有證據支持、有無憑空編造事實。" },
+    { "key": "logic", "label": "表達邏輯", "weight": 20, "description": "前後是否一致、是否回應對方說法。" }
+  ]
+}

@@ -1,0 +1,19 @@
+/* 第 5 組樣式：class 一律 g5- 開頭，只用 var(--...) 變數 */
+
+.g5-alert {
+  animation: g5-fade-in 180ms ease-out;
+}
+
+.g5-list {
+  margin: 0;
+  padding-left: var(--space-5);
+}
+
+@keyframes g5-fade-in {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+.g5-supplement {
+  padding-top: var(--space-3);
+}
