@@ -45,6 +45,12 @@ export function HomePage() {
         <ButtonLink to="/g3/case" block>開始</ButtonLink>
       </Card>
       <section className="stack gap-3">
+        <h2 className="t-h2">老師建議新增的學習功能</h2>
+        <Card><h2 className="t-h3">F18 法律知識王</h2><p className="t-small">每日挑戰、連對加成、XP、徽章與錯題複習。</p><ButtonLink to="/g2/quiz" block>開始闖關</ButtonLink></Card>
+        <Card><h2 className="t-h3">F15 國民法官體驗</h2><p className="t-small">透過四階段互動情境，理解無罪推定與證據判斷。</p><ButtonLink to="/g6/lay-judge" block>開始體驗</ButtonLink></Card>
+        <Card><h2 className="t-h3">司法時事、法庭參訪與體驗營</h2><p className="t-small">查看官方時事、司法活動與參訪申請入口。</p><ButtonLink to="/resources" block>查看司法資源</ButtonLink></Card>
+      </section>
+      <section className="stack gap-3">
         <h2 className="t-h2">學習路徑</h2>
         <List>
           {MODULES.map((m) => {
