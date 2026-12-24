@@ -1,0 +1,1 @@
+.quiz-game__stats {display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;margin-top:12px;text-align:center}.quiz-game__stats strong{padding:12px 4px;border-radius:10px;background:var(--color-surface);font-size:var(--fs-small)}
