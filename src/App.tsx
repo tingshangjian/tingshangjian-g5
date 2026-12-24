@@ -1,6 +1,7 @@
 /* 路由總表。由組長維護。各組的頁面路由寫在 src/groups/groupN/routes.tsx。 */
 import { createBrowserRouter, RouterProvider, type RouteObject } from 'react-router-dom';
 import { DemoPage, HelpPage, HomePage, NotFoundPage, PathPage } from './app/pages';
+import { JusticeResourcesPage } from './app/JusticeResourcesPage';
 import { GuidedChatExample } from './shared/examples/GuidedChatExample';
 import { routes as g1 } from './groups/group1/routes';
 import { routes as g2 } from './groups/group2/routes';
@@ -15,6 +16,7 @@ const routes: RouteObject[] = [
   { path: '/path', element: <PathPage /> },
   { path: '/demo', element: <DemoPage /> },
   { path: '/help', element: <HelpPage /> },
+  { path: '/resources', element: <JusticeResourcesPage /> },
   { path: '/examples/npc', element: <GuidedChatExample /> },
   ...g1, ...g2, ...g3, ...g4, ...g5, ...g6, ...g7,
   { path: '*', element: <NotFoundPage /> },
