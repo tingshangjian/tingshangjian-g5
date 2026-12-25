@@ -66,10 +66,16 @@ export function buildLocalReport(input: ScoreInput): FeedbackReport {
   const usedCount = new Set(submittedEvidence).size;
   const evidenceMinus = count(stats, 'UNKNOWN_EVIDENCE') * 5;
   const evidence = clamp(usedCount * 7 + (explained ? 4 : 0) - evidenceMinus, 0, 25);
-  const evidenceComment =
-    usedCount === 0
-      ? '開庭時沒有提出任何證據，主張就缺少支持。'
-      : `提出了 ${usedCount} 項證據${ownedCount > usedCount ? `（證物清單有 ${ownedCount} 項）` : ''}${explained ? '，也說明了要證明什麼。' : '，但要說明每項證據「證明什麼」。'}`;
+  let evidenceComment: string;
+  if (usedCount === 0) {
+    evidenceComment = '開庭時沒有提出任何證據，主張就缺少支持。調查證據階段要按「提出證據」。';
+  } else if (!explained) {
+    evidenceComment = `提出了 ${usedCount} 項證據，但要說明每項證據「證明什麼」。`;
+  } else if (ownedCount > usedCount) {
+    evidenceComment = `只提出 ${usedCount} 項證據，證物清單還有 ${ownedCount - usedCount} 項沒用到；能互相補強的證據可以一起提出。`;
+  } else {
+    evidenceComment = `提出了 ${usedCount} 項證據，也說明了每項要證明什麼。`;
+  }
 
   // 4. 表達邏輯（20）：發言是否完整（不只一兩個字）、辯論時有沒有說理並回應對方
   const fullTurns = mine.filter((t) => t.text.trim().length >= 8).length;

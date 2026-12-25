@@ -235,7 +235,9 @@ export function CourtPage() {
 
     // 程式比對：說到哪些證據，就登記哪些
     const matched = cfg.evidence.filter((ev) => evidenceMentioned(message, ev));
-    const unknown = cfg.notInCaseWords.filter((w) => message.includes(w));
+    // 本案資料沒有的證物（扣掉這個身分自己證物用到的字，例如被告的「估價單」）
+    const ownWords = cfg.evidence.flatMap((ev) => [ev.title, ...ev.keywords]);
+    const unknown = cfg.notInCaseWords.filter((w) => message.includes(w) && !ownWords.some((o) => o.includes(w) || w.includes(o)));
     const rest = cfg.evidence.filter((ev) => !matched.includes(ev));
 
     const lines: string[] = [];
@@ -622,6 +624,9 @@ export function CourtPage() {
         </Card>
       ) : null}
       {busy && phase === 'ended' ? <Notice tone="info" text="正在依你的回答評分…" /> : null}
+      {phase === 'report' && report && report.source !== 'live' ? (
+        <Notice tone="info" text="這份評分由程式依你這一場的回答計算（目前不是 AI 即時模式，所以報告上會標「範例資料」）。" />
+      ) : null}
       {phase === 'report' && report ? <FeedbackReportView report={report} caseTitle={`${CASE.title}（${cfg.label}）`} /> : null}
     </ChatTemplate>
   );
