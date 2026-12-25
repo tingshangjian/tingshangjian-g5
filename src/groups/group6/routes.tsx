@@ -3,10 +3,11 @@
    做法：把 FeaturePlaceholder 換成自己做的頁面（放在 ./pages/），路徑不要改。 */
 import type { RouteObject } from 'react-router-dom';
 import { FeaturePlaceholder, GroupHome } from '../../app/pages';
+import { LayJudgePage } from './pages/LayJudgePage';
 
 export const routes: RouteObject[] = [
   { path: '/g6', element: <GroupHome groupId="group6" /> },
   { path: '/g6/duo', element: <FeaturePlaceholder groupId="group6" feature="F12" /> },
   { path: '/g6/transcript', element: <FeaturePlaceholder groupId="group6" feature="F14" /> },
-  { path: '/g6/lay-judge', element: <FeaturePlaceholder groupId="group6" feature="F15" /> },
+  { path: '/g6/lay-judge', element: <LayJudgePage /> },
 ];
