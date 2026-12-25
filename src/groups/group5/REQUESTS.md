@@ -23,3 +23,9 @@
   - `src/shared/styles/tokens.css`：`--app-max-w` 480px → 100%、`--wide-max-w` 1120px → 100%。
   - `src/shared/styles/components.css`：對話泡泡最大寬度 280px／260px → 75%（畫面變寬後泡泡跟著變寬）。
 - 如果組長不同意：把上面三個值改回原本的數字即可，第 5 組的頁面不受影響。
+
+## 2026-12-25｜第 5 組（規範外的決定，請組長確認）
+- F11 加了「被告模式」：開始前讓使用者選原告或被告。被告模式用第 5 組自己的程序規格 `data/court_specs/civil_defendant.json`（六個階段 id 與 civil.json 相同，開場白改問被告，AI 對造改成原告房客），用 `user_role: 'defendant'` 呼叫 ai.courtTurn。
+- 被告的證物（租約、修繕估價單、退租後照片）寫在 `data/defendantGuide.json`，案件檔沒有這些資料，是教學設定（draft，待專家審核）。
+- 請第 6 組知道：這和 F12 雙人對練不同，F11 的被告模式是 AI 扮演原告；F12 是同學扮演被告、AI 不扮演對造。
+- 辯論終結後改成先問「要不要評分」：不要就回 /g5；要就評分。AI 是 live 模式時用 ai.feedback；mock 或 fallback 時，改用 `lib/score.ts` 依這一場的發言計算四項分數（權重照 rubric.json），避免 mock 不管怎麼答都同一份報告。評分規則是初版，待調整。

@@ -1,10 +1,11 @@
 // F11 單人 AI 模擬法庭＋F13 程序引導與錯誤即時提醒｜/g5/court｜ChatTemplate
-// 流程：開庭前說明 → 開庭前準備（書記官問你有哪些證據，調整證物清單、提供證物補充）
-//      → civil.json 六個階段（全程 F13 程序提醒；提出管理員證詞時證人具結作證）
-//      → 辯論終結 → 同一頁顯示簡易回饋報告
+// 流程：選擇身分（原告／被告）→ 開庭前說明 → 開庭前準備（書記官問你有哪些證據，調整證物清單、提供證物補充）
+//      → 六個階段（全程 F13 程序提醒；原告提出管理員證詞時證人具結作證）
+//      → 辯論終結 → 詢問要不要評分（不要就離開；要就依這一場的回答評分）
 // 證物清單、階段推進、程序提醒次數、流程結束都由程式決定；AI 只負責說話與判斷提醒。
 
-import { useRef, useState, type ReactNode } from 'react';
+import { useMemo, useRef, useState, type ReactNode } from 'react';
+import { useNavigate } from 'react-router-dom';
 import { ChatTemplate } from '../../../shared/templates';
 import {
   Button,
@@ -25,21 +26,20 @@ import {
 import { ai } from '../../../shared/lib/aiClient';
 import { recordEvent } from '../../../shared/lib/learningEvents';
 import { moduleTagOf } from '../../../app/groups';
-import type {
-  CaseFile,
-  CourtSpec,
-  CourtSpeaker,
-  CourtTurn,
-  Evidence,
-  FeedbackReport,
-  ProcedureWarning,
-} from '../../../shared/types';
+import type { CaseFile, CourtSpec, CourtSpeaker, CourtTurn, FeedbackReport, ProcedureWarning } from '../../../shared/types';
 import civilSpecJson from '../../../shared/content/court_specs/civil.json';
 import caseJson from '../../../shared/content/cases/CASE-RENT-001.json';
-import guideJson from '../data/stageGuide.json';
+import plaintiffGuideJson from '../data/stageGuide.json';
+import defendantGuideJson from '../data/defendantGuide.json';
+import defendantSpecJson from '../data/court_specs/civil_defendant.json';
 import { ProcedureAlert } from '../components/ProcedureAlert';
 import { EMPTY_STATS, STUCK_LIMIT, addTurn, skillsFrom, topWarning, type ProcedureStats } from '../lib/procedure';
+import { buildLocalReport } from '../lib/score';
 import '../group5.css';
+
+// ---------------- 資料與型別 ----------------
+
+type Role = 'plaintiff' | 'defendant';
 
 interface StageGuide {
   example: string;
@@ -47,7 +47,34 @@ interface StageGuide {
   hints: [string, string, string];
 }
 
-interface GuideFile {
+/** 頁面用的證物（原告用案件檔的證據，被告用第 5 組的教學設定） */
+interface CourtEvidence {
+  id: string;
+  title: string;
+  description: string;
+  why_useful: string;
+  how_to_obtain: string;
+  /** 提出時說「證明……」的內容 */
+  purpose: string;
+  keywords: string[];
+}
+
+interface RoleConfig {
+  role: Role;
+  label: string;
+  specId: string;
+  spec: CourtSpec;
+  stages: StageGuide[];
+  evidence: CourtEvidence[];
+  intro: string;
+  opponentName: string;
+  prep: { ask: string; suggestions: string[]; hints: [string, string, string] };
+  notInCaseWords: string[];
+  /** 證人（只有原告模式有：管理員王先生） */
+  witness?: { evidence_id: string; name: string; oath_line: string; testimony: string };
+}
+
+interface PlaintiffGuideFile {
   stages: StageGuide[];
   evidence_purposes: Record<string, string>;
   evidence_keywords: Record<string, string[]>;
@@ -56,25 +83,66 @@ interface GuideFile {
   witness: { evidence_id: string; name: string; oath_line: string; testimony: string };
 }
 
-const SPEC = civilSpecJson as CourtSpec;
+interface DefendantGuideFile {
+  intro: string;
+  stages: StageGuide[];
+  evidence: CourtEvidence[];
+  prep: { ask: string; suggestions: string[]; hints: [string, string, string] };
+}
+
 const CASE = caseJson as CaseFile;
-const GUIDE = guideJson as unknown as GuideFile;
+const P_GUIDE = plaintiffGuideJson as unknown as PlaintiffGuideFile;
+const D_GUIDE = defendantGuideJson as unknown as DefendantGuideFile;
 const CASE_ID = 'CASE-RENT-001';
 const MODULE_TAG = moduleTagOf('F11');
 const TRANSCRIPT_KEY = 'tsj.court.transcript';
 const NET_ERROR = '連線有點問題，請再試一次。';
 const PREP_STAGE_ID = 'PREP';
 
-/** 說話者 → 畫面稱呼與頭像字 */
-const SPEAKERS: Partial<Record<CourtSpeaker, { name: string; avatar: string }>> = {
-  judge: { name: '審判長', avatar: '審' },
-  clerk: { name: '書記官', avatar: '書' },
-  opponent: { name: '被告（房東陳先生）', avatar: '房' },
-  witness: { name: GUIDE.witness.name, avatar: '證' },
-  system: { name: '系統', avatar: '系' },
+const ROLES: Record<Role, RoleConfig> = {
+  plaintiff: {
+    role: 'plaintiff',
+    label: '原告',
+    specId: 'civil',
+    spec: civilSpecJson as CourtSpec,
+    stages: P_GUIDE.stages,
+    evidence: CASE.evidence.map((ev) => ({
+      id: ev.id,
+      title: ev.title,
+      description: ev.description,
+      why_useful: ev.why_useful,
+      how_to_obtain: ev.how_to_obtain,
+      purpose: P_GUIDE.evidence_purposes[ev.id] ?? ev.description,
+      keywords: P_GUIDE.evidence_keywords[ev.id] ?? [],
+    })),
+    intro: `你是${CASE.player_role}，要請求房東陳先生返還押金。`,
+    opponentName: '被告（房東陳先生）',
+    prep: {
+      ...P_GUIDE.prep,
+      hints: [
+        '想想看，從租屋到退租，你手上留下了哪些紀錄？',
+        '簽約、付押金、退租那天，各有什麼東西可以證明？有沒有人在場看到？',
+        '可以說：「我有租約、押金轉帳紀錄和退租點交照片，管理員王先生也看到點交經過。」',
+      ],
+    },
+    notInCaseWords: P_GUIDE.not_in_case_words,
+    witness: P_GUIDE.witness,
+  },
+  defendant: {
+    role: 'defendant',
+    label: '被告',
+    specId: 'civil_defendant',
+    spec: defendantSpecJson as unknown as CourtSpec,
+    stages: D_GUIDE.stages,
+    evidence: D_GUIDE.evidence,
+    intro: D_GUIDE.intro,
+    opponentName: '原告（房客林小安）',
+    prep: D_GUIDE.prep,
+    notInCaseWords: P_GUIDE.not_in_case_words,
+  },
 };
 
-type Phase = 'intro' | 'prep' | 'court' | 'ended' | 'report';
+type Phase = 'choose' | 'intro' | 'prep' | 'court' | 'ended' | 'report';
 
 /** 對話區的一則項目 */
 type ChatItem =
@@ -85,19 +153,19 @@ type ChatItem =
   | { kind: 'notice'; text: string; tone: 'success' | 'error' | 'info' };
 
 /** 證據名稱與關鍵字比對（程式判斷，不用 AI） */
-function evidenceMentioned(text: string, ev: Evidence): boolean {
-  const words = [ev.title, ...(GUIDE.evidence_keywords[ev.id] ?? [])];
-  return words.some((w) => text.includes(w));
+function evidenceMentioned(text: string, ev: CourtEvidence): boolean {
+  return [ev.title, ...ev.keywords].some((w) => text.includes(w));
 }
 
-function purposeOf(ev: Evidence): string {
-  return GUIDE.evidence_purposes[ev.id] ?? ev.description;
-}
+// ---------------- 頁面 ----------------
 
 export function CourtPage() {
-  const [phase, setPhase] = useState<Phase>('intro');
+  const navigate = useNavigate();
+  const [role, setRole] = useState<Role>('plaintiff');
+  const [phase, setPhase] = useState<Phase>('choose');
   const [prepDone, setPrepDone] = useState(false);
   const [owned, setOwned] = useState<string[]>([]);
+  const [submitted, setSubmitted] = useState<string[]>([]);
   const [stageIndex, setStageIndex] = useState(0);
   const [items, setItems] = useState<ChatItem[]>([]);
   const [history, setHistory] = useState<CourtTurn[]>([]);
@@ -109,11 +177,24 @@ export function CourtPage() {
   const [report, setReport] = useState<FeedbackReport | null>(null);
   const spokenRef = useRef<Set<string>>(new Set());
 
+  const cfg = ROLES[role];
+  const SPEC = cfg.spec;
   const stage = SPEC.stages[stageIndex];
-  const guide = GUIDE.stages[stageIndex] ?? GUIDE.stages[GUIDE.stages.length - 1];
+  const guide = cfg.stages[stageIndex] ?? cfg.stages[cfg.stages.length - 1];
   const isLastStage = stageIndex === SPEC.stages.length - 1;
-  const ownedEvidence = CASE.evidence.filter((ev) => owned.includes(ev.id));
-  const supplement = CASE.evidence.filter((ev) => !owned.includes(ev.id));
+  const ownedEvidence = cfg.evidence.filter((ev) => owned.includes(ev.id));
+  const supplement = cfg.evidence.filter((ev) => !owned.includes(ev.id));
+
+  const speakers = useMemo<Partial<Record<CourtSpeaker, { name: string; avatar: string }>>>(
+    () => ({
+      judge: { name: '審判長', avatar: '審' },
+      clerk: { name: '書記官', avatar: '書' },
+      opponent: { name: cfg.opponentName, avatar: role === 'plaintiff' ? '房' : '客' },
+      witness: { name: P_GUIDE.witness.name, avatar: '證' },
+      system: { name: '系統', avatar: '系' },
+    }),
+    [cfg.opponentName, role],
+  );
 
   function addItems(...next: ChatItem[]) {
     setItems((prev) => [...prev, ...next]);
@@ -130,30 +211,38 @@ export function CourtPage() {
     return { list, view };
   }
 
+  // ---------------- 選擇身分 ----------------
+
+  function chooseRole(next: Role) {
+    setRole(next);
+    setPhase('intro');
+    window.scrollTo({ top: 0 });
+  }
+
   // ---------------- 開庭前準備：書記官問證據 ----------------
 
   function startPrep() {
     setPhase('prep');
-    const ask = toTurnItems([{ speaker: 'clerk', text: GUIDE.prep.ask }], PREP_STAGE_ID);
+    const ask = toTurnItems([{ speaker: 'clerk', text: cfg.prep.ask }], PREP_STAGE_ID);
     setItems(ask.view);
-    recordEvent({ group: 'group5', feature: 'F11', case_id: CASE_ID, event: 'started' });
+    recordEvent({ group: 'group5', feature: 'F11', case_id: CASE_ID, event: 'started', detail: { role } });
   }
 
   function answerPrep(text: string) {
     const message = text.trim();
     if (!message || prepDone) return;
-    const mine: CourtTurn = { speaker: 'plaintiff', text: message, stage_id: PREP_STAGE_ID };
+    const mine: CourtTurn = { speaker: role, text: message, stage_id: PREP_STAGE_ID };
 
     // 程式比對：說到哪些證據，就登記哪些
-    const matched = CASE.evidence.filter((ev) => evidenceMentioned(message, ev));
-    const unknown = GUIDE.not_in_case_words.filter((w) => message.includes(w));
-    const rest = CASE.evidence.filter((ev) => !matched.includes(ev));
+    const matched = cfg.evidence.filter((ev) => evidenceMentioned(message, ev));
+    const unknown = cfg.notInCaseWords.filter((w) => message.includes(w));
+    const rest = cfg.evidence.filter((ev) => !matched.includes(ev));
 
     const lines: string[] = [];
     if (matched.length > 0) {
       lines.push(`好，已登記你要提出的證物：${matched.map((ev) => ev.title).join('、')}。`);
     } else {
-      lines.push('我沒有對到你提到的證物。先不用擔心，下方「證物補充」列出了本案可能用得到的證據。');
+      lines.push('我沒有對到你提到的證物。先不用擔心，下方「證物補充」列出了你可能用得到的證據。');
     }
     if (unknown.length > 0) {
       lines.push(`你提到的「${unknown.join('、')}」不在本案資料裡，開庭時不能提出。`);
@@ -172,12 +261,12 @@ export function CourtPage() {
       feature: 'F11',
       case_id: CASE_ID,
       event: 'step_completed',
-      detail: { stage_id: PREP_STAGE_ID, evidence_ids: matched.map((ev) => ev.id) },
+      detail: { stage_id: PREP_STAGE_ID, role, evidence_ids: matched.map((ev) => ev.id) },
     });
   }
 
   /** 證物補充：加入證物清單 */
-  function addEvidence(ev: Evidence) {
+  function addEvidence(ev: CourtEvidence) {
     if (owned.includes(ev.id)) return;
     setOwned((prev) => [...prev, ev.id]);
     addItems({ kind: 'notice', tone: 'success', text: `已加入證物清單：${ev.title}` });
@@ -191,9 +280,9 @@ export function CourtPage() {
     try {
       const res = await ai.courtTurn({
         case_id: CASE_ID,
-        spec_id: 'civil',
+        spec_id: cfg.specId,
         stage_id: SPEC.stages[0].id,
-        user_role: 'plaintiff',
+        user_role: role,
         message: '',
         history,
         evidence_ids: owned,
@@ -211,8 +300,7 @@ export function CourtPage() {
 
   /** 程式判斷的程序提醒：提出沒有登記的證物（不呼叫 AI） */
   function localEvidenceCheck(message: string): ProcedureWarning | null {
-    const wantsToSubmit = /提出|證據|證物|證明/.test(message);
-    if (!wantsToSubmit) return null;
+    if (!/提出|證據|證物|證明/.test(message)) return null;
     const missing = supplement.find((ev) => evidenceMentioned(message, ev));
     if (!missing) return null;
     return {
@@ -223,12 +311,12 @@ export function CourtPage() {
   }
 
   /** 使用者發言 → （程式檢查）→ ai.courtTurn → F13 程序提醒 → 顯示回應 → 依 next_stage_id 推進 */
-  async function send(text: string, callWitness = false) {
+  async function send(text: string, evidenceId?: string) {
     const message = text.trim();
     if (!message || busy || phase !== 'court') return;
     setShowEvidence(false);
 
-    const mine: CourtTurn = { speaker: 'plaintiff', text: message, stage_id: stage.id };
+    const mine: CourtTurn = { speaker: role, text: message, stage_id: stage.id };
     const sent = [...history, mine];
     setHistory(sent);
 
@@ -239,15 +327,20 @@ export function CourtPage() {
       return;
     }
 
+    // 記下提出過的證物（評分用）：用按鈕提出的，或發言裡提到證物清單上的證物
+    const mentioned = ownedEvidence.filter((ev) => /提出|證明/.test(message) && evidenceMentioned(message, ev)).map((ev) => ev.id);
+    const newlySubmitted = evidenceId ? [evidenceId, ...mentioned] : mentioned;
+    if (newlySubmitted.length > 0) setSubmitted((prev) => [...new Set([...prev, ...newlySubmitted])]);
+
     addItems({ kind: 'turn', turn: mine, showName: false });
     setBusy(true);
 
     try {
       const res = await ai.courtTurn({
         case_id: CASE_ID,
-        spec_id: 'civil',
+        spec_id: cfg.specId,
         stage_id: stage.id,
-        user_role: 'plaintiff',
+        user_role: role,
         message,
         history: sent,
         evidence_ids: owned,
@@ -258,13 +351,14 @@ export function CourtPage() {
       setStats(newStats);
       const warningItems: ChatItem[] = warning ? [{ kind: 'warning', warning, example: guide.example }] : [];
 
-      // 證人：提出管理員證詞、而且沒有程序提醒時，由程式安排證人具結作證
+      // 證人：原告提出管理員證詞、而且沒有程序提醒時，由程式安排證人具結作證
+      const callWitness = Boolean(cfg.witness && evidenceId === cfg.witness.evidence_id);
       const witness =
-        callWitness && !warning && !witnessDone
+        callWitness && cfg.witness && !warning && !witnessDone
           ? toTurnItems(
               [
-                { speaker: 'judge', text: GUIDE.witness.oath_line },
-                { speaker: 'witness', text: GUIDE.witness.testimony },
+                { speaker: 'judge', text: cfg.witness.oath_line },
+                { speaker: 'witness', text: cfg.witness.testimony },
               ],
               stage.id,
             )
@@ -288,7 +382,7 @@ export function CourtPage() {
         setHistory([...sent, ...own.list, ...witness.list, ...opening.list]);
         setStageIndex(nextIndex);
         setStuckCount(0);
-        recordEvent({ group: 'group5', feature: 'F11', case_id: CASE_ID, event: 'step_completed', detail: { stage_id: stage.id } });
+        recordEvent({ group: 'group5', feature: 'F11', case_id: CASE_ID, event: 'step_completed', detail: { stage_id: stage.id, role } });
         return;
       }
 
@@ -316,9 +410,9 @@ export function CourtPage() {
     }
   }
 
-  /** 「提出證據」：選一項後自動送出發言；管理員證詞會請證人到庭 */
-  function submitEvidence(ev: Evidence) {
-    void send(`原告提出${ev.title}，${purposeOf(ev)}。`, ev.id === GUIDE.witness.evidence_id);
+  /** 「提出證據」：選一項後自動送出發言 */
+  function submitEvidence(ev: CourtEvidence) {
+    void send(`${cfg.label}提出${ev.title}，${ev.purpose}。`, ev.id);
   }
 
   /** 辯論終結：存逐字稿給第 7 組 F17 讀，記錄 completed（含程序提醒次數） */
@@ -335,34 +429,38 @@ export function CourtPage() {
       case_id: CASE_ID,
       event: 'completed',
       skills: skillsFrom(finalStats),
-      detail: { warnings: finalStats.warnings, evidence_ids: owned },
+      detail: { warnings: finalStats.warnings, evidence_ids: owned, role },
     });
   }
 
-  /** 同一頁產生簡易回饋報告 */
+  /** 使用者選「要評分」：live 模式由 AI 依評分規準評；其他情況由程式依這一場的回答評分 */
   async function makeReport() {
     setBusy(true);
+    const transcript = history.filter((t) => t.stage_id !== PREP_STAGE_ID);
+    const local = () =>
+      buildLocalReport({ role, caseId: CASE_ID, transcript, stats, submittedEvidence: submitted, ownedCount: owned.length });
     try {
-      const res = await ai.feedback({
-        case_id: CASE_ID,
-        activity: 'single_court',
-        participant: 'user',
-        transcript: history.filter((t) => t.stage_id !== PREP_STAGE_ID),
-      });
-      setReport(res);
-      setPhase('report');
+      const res = await ai.feedback({ case_id: CASE_ID, activity: 'single_court', participant: role, transcript });
+      setReport(res.source === 'live' ? res : local());
     } catch {
-      addItems({ kind: 'notice', tone: 'error', text: NET_ERROR });
+      setReport(local());
     } finally {
+      setPhase('report');
       setBusy(false);
     }
   }
 
+  /** 使用者選「不用評分」：離開，回到第 5 組首頁 */
+  function leave() {
+    navigate('/g5');
+  }
+
   function restart() {
     spokenRef.current = new Set();
-    setPhase('intro');
+    setPhase('choose');
     setPrepDone(false);
     setOwned([]);
+    setSubmitted([]);
     setStageIndex(0);
     setItems([]);
     setHistory([]);
@@ -377,55 +475,52 @@ export function CourtPage() {
   // ---------------- 畫面 ----------------
 
   const finished = phase === 'ended' || phase === 'report';
+  const beforeCourt = phase === 'choose' || phase === 'intro' || phase === 'prep';
   const steps = {
     steps: SPEC.stages.map((s) => s.name),
     current: finished ? SPEC.stages.length : phase === 'court' ? stageIndex : 0,
-    label: phase === 'intro' || phase === 'prep' ? '開庭前準備' : undefined,
+    label: phase === 'choose' ? '選擇身分' : beforeCourt ? '開庭前準備' : undefined,
   };
 
   let goal;
-  if (phase === 'intro') {
-    goal = { goal: '以原告身分，依程序走完一次言詞辯論。', progressText: `共 ${SPEC.stages.length} 個階段` };
+  if (phase === 'choose') {
+    goal = { goal: '先選擇這一場你要扮演原告還是被告。' };
+  } else if (phase === 'intro') {
+    goal = { goal: `以${cfg.label}身分，依程序走完一次言詞辯論。`, progressText: `共 ${SPEC.stages.length} 個階段` };
   } else if (phase === 'prep') {
     goal = {
       goal: '開庭前準備：告訴書記官你手上有哪些證據',
-      progressText: `證物清單 ${owned.length}／${CASE.evidence.length} 項`,
-      items: CASE.evidence.map((ev) => ({ label: ev.title, done: owned.includes(ev.id) })),
+      progressText: `證物清單 ${owned.length}／${cfg.evidence.length} 項`,
+      items: cfg.evidence.map((ev) => ({ label: ev.title, done: owned.includes(ev.id) })),
     };
   } else if (finished) {
-    goal = { goal: '辯論終結。看看自己的程序表現，再產生回饋報告。', progressText: `程序提醒 ${stats.warnings} 次` };
+    goal = { goal: '辯論終結。看看自己的程序表現，再決定要不要評分。', progressText: `程序提醒 ${stats.warnings} 次` };
   } else {
     goal = {
       goal: `${stage.name}：${stage.goal}`,
-      progressText: `程序提醒 ${stats.warnings} 次`,
+      progressText: `${cfg.label}｜程序提醒 ${stats.warnings} 次`,
       items: stage.user_can.map((label) => ({ label: `你可以：${label}`, done: false })),
     };
   }
 
-  const inPrep = phase === 'intro' || phase === 'prep';
-  const right = (
-    <HintButton
-      key={inPrep ? PREP_STAGE_ID : stage.id}
-      group="group5"
-      feature="F11"
-      goal={inPrep ? '告訴書記官你手上有哪些證據' : stage.goal}
-      progress={inPrep ? '開庭前準備' : `目前在「${stage.name}」階段`}
-      caseId={CASE_ID}
-      stepId={inPrep ? PREP_STAGE_ID : stage.id}
-      preset={
-        inPrep
-          ? [
-              '想想看，從租屋到退租，你手上留下了哪些紀錄？',
-              '簽約、付押金、退租那天，各有什麼東西可以證明？有沒有人在場看到？',
-              '可以說：「我有租約、押金轉帳紀錄和退租點交照片，管理員王先生也看到點交經過。」',
-            ]
-          : guide.hints
-      }
-    />
-  );
+  const right =
+    phase === 'choose' ? undefined : (
+      <HintButton
+        key={`${role}-${beforeCourt ? PREP_STAGE_ID : stage.id}`}
+        group="group5"
+        feature="F11"
+        goal={beforeCourt ? '告訴書記官你手上有哪些證據' : stage.goal}
+        progress={beforeCourt ? `${cfg.label}｜開庭前準備` : `${cfg.label}｜目前在「${stage.name}」階段`}
+        caseId={CASE_ID}
+        stepId={beforeCourt ? PREP_STAGE_ID : stage.id}
+        preset={beforeCourt ? cfg.prep.hints : guide.hints}
+      />
+    );
 
   let composer: ReactNode;
-  if (phase === 'intro') {
+  if (phase === 'choose') {
+    composer = null;
+  } else if (phase === 'intro') {
     composer = (
       <Button variant="primary" block onClick={startPrep}>
         開始開庭前準備
@@ -434,7 +529,7 @@ export function CourtPage() {
   } else if (phase === 'prep' && !prepDone) {
     composer = (
       <div className="stack gap-2">
-        <Suggestions items={GUIDE.prep.suggestions} onPick={answerPrep} />
+        <Suggestions items={cfg.prep.suggestions} onPick={answerPrep} />
         <Composer placeholder="告訴書記官你有哪些證據…" onSend={answerPrep} />
       </div>
     );
@@ -454,29 +549,40 @@ export function CourtPage() {
           </Button>
           <Suggestions items={picks} onPick={(t) => void send(t)} />
         </div>
-        <Composer placeholder="輸入你要對法庭說的話…" disabled={busy} onSend={(t) => void send(t)} />
+        <Composer placeholder={`以${cfg.label}身分輸入你要對法庭說的話…`} disabled={busy} onSend={(t) => void send(t)} />
       </div>
     );
   } else if (phase === 'ended') {
     composer = (
-      <Button variant="primary" block onClick={makeReport} disabled={busy}>
-        {busy ? '處理中…' : '產生回饋報告'}
-      </Button>
+      <div className="g5-actions">
+        <Button variant="secondary" block onClick={leave} disabled={busy}>
+          不用，離開
+        </Button>
+        <Button variant="primary" block onClick={makeReport} disabled={busy}>
+          {busy ? '評分中…' : '要，幫我評分'}
+        </Button>
+      </div>
     );
   } else {
     composer = (
-      <Button variant="primary" block onClick={restart}>
-        再練習一次
-      </Button>
+      <div className="g5-actions">
+        <Button variant="secondary" block onClick={leave}>
+          離開
+        </Button>
+        <Button variant="primary" block onClick={restart}>
+          再練習一次
+        </Button>
+      </div>
     );
   }
 
   return (
     <ChatTemplate title="單人模擬法庭" moduleTag={MODULE_TAG} backTo="/g5" right={right} steps={steps} goal={goal} composer={composer}>
-      {phase === 'intro' ? <IntroCard /> : null}
+      {phase === 'choose' ? <RoleChooser onChoose={chooseRole} /> : null}
+      {phase === 'intro' ? <IntroCard cfg={cfg} /> : null}
 
       {items.map((item, i) => (
-        <ChatItemView key={i} item={item} />
+        <ChatItemView key={i} item={item} speakers={speakers} myRole={role} />
       ))}
 
       {phase === 'prep' && prepDone ? (
@@ -495,7 +601,7 @@ export function CourtPage() {
             ) : (
               <List>
                 {ownedEvidence.map((ev) => (
-                  <ListItem key={ev.id} lead="證" title={ev.title} subtitle={purposeOf(ev)} onClick={() => submitEvidence(ev)} />
+                  <ListItem key={ev.id} lead="證" title={ev.title} subtitle={ev.purpose} onClick={() => submitEvidence(ev)} />
                 ))}
               </List>
             )}
@@ -504,11 +610,19 @@ export function CourtPage() {
         </>
       ) : null}
 
-      {busy && phase !== 'ended' ? <Typing who="審判長" /> : null}
-      {busy && phase === 'ended' ? <Notice tone="info" text="AI 教練正在整理回饋…" /> : null}
+      {busy && phase === 'court' ? <Typing who="審判長" /> : null}
 
       {finished ? <ProcedureSummary stats={stats} /> : null}
-      {phase === 'report' && report ? <FeedbackReportView report={report} caseTitle={CASE.title} /> : null}
+      {phase === 'ended' ? (
+        <Card tone="tint">
+          <h3 className="t-h3">要不要幫你評分？</h3>
+          <p className="t-small">
+            評分會依你這一場的回答，看程序正確度、爭點掌握、證據運用、表達邏輯四項，滿分 100 分。不用的話可以直接離開。
+          </p>
+        </Card>
+      ) : null}
+      {busy && phase === 'ended' ? <Notice tone="info" text="正在依你的回答評分…" /> : null}
+      {phase === 'report' && report ? <FeedbackReportView report={report} caseTitle={`${CASE.title}（${cfg.label}）`} /> : null}
     </ChatTemplate>
   );
 }
@@ -520,25 +634,50 @@ function prepPoints(count: number): string[] {
   ];
 }
 
-/** 開庭前說明卡 */
-function IntroCard() {
+/** 選擇身分 */
+function RoleChooser({ onChoose }: { onChoose: (role: Role) => void }) {
   return (
     <Card>
-      <h2 className="t-h3">開庭前說明</h2>
-      <p className="t-body">你是{CASE.player_role}，要請求房東陳先生返還押金。</p>
-      <p className="t-small t-muted">{CASE.summary}</p>
+      <h2 className="t-h3">這一場你要扮演誰？</h2>
+      <p className="t-small t-muted">{CASE.title}：房客請求房東返還押金 24,000 元，房東認為房子被弄壞，要扣修理費。</p>
+      <List>
+        <ListItem
+          lead="原"
+          title="原告（房客林小安）"
+          subtitle="請求法院判房東返還押金，要證明退租時屋況良好"
+          onClick={() => onChoose('plaintiff')}
+        />
+        <ListItem
+          lead="被"
+          title="被告（房東陳先生）"
+          subtitle="回應房客的請求，要證明真的有損壞、修理費多少"
+          onClick={() => onChoose('defendant')}
+        />
+      </List>
+    </Card>
+  );
+}
+
+/** 開庭前說明卡 */
+function IntroCard({ cfg }: { cfg: RoleConfig }) {
+  const second = cfg.role === 'plaintiff' ? <Term>訴之聲明</Term> : '答辯聲明';
+  return (
+    <Card>
+      <h2 className="t-h3">開庭前說明（{cfg.label}）</h2>
+      <p className="t-body">{cfg.intro}</p>
+      {cfg.role === 'plaintiff' ? <p className="t-small t-muted">{CASE.summary}</p> : null}
       <p className="t-small">
-        開庭前，書記官會先問你手上有哪些證據，幫你整理證物清單。接著依序經過核對身分、<Term>訴之聲明</Term>、
-        <Term>爭點</Term>整理、調查證據、<Term>言詞辯論</Term>、辯論終結。
+        開庭前，書記官會先問你手上有哪些證據，幫你整理證物清單。接著依序經過核對身分、{second}、<Term>爭點</Term>整理、調查證據、
+        <Term>言詞辯論</Term>、辯論終結。
       </p>
       <p className="t-small">要等審判長點到你再發言；說錯程序時，畫面會出現紅色的程序提醒，告訴你為什麼、下一句可以怎麼說。</p>
-      <p className="t-caption t-muted">案件改編自公開裁判，人名與金額為虛構，內容待專家審核。</p>
+      <p className="t-caption t-muted">案件改編自公開裁判，人名與金額為虛構{cfg.role === 'defendant' ? '，被告的證物是教學設定' : ''}，內容待專家審核。</p>
     </Card>
   );
 }
 
 /** 我的證物 */
-function EvidenceListCard({ title, evidence }: { title: string; evidence: Evidence[] }) {
+function EvidenceListCard({ title, evidence }: { title: string; evidence: CourtEvidence[] }) {
   return (
     <Card tone="flat">
       <h3 className="t-h3">{title}</h3>
@@ -556,7 +695,7 @@ function EvidenceListCard({ title, evidence }: { title: string; evidence: Eviden
 }
 
 /** 證物補充：你沒提到、但可能用得到的證據 */
-function SupplementCard({ evidence, onAdd }: { evidence: Evidence[]; onAdd: (ev: Evidence) => void }) {
+function SupplementCard({ evidence, onAdd }: { evidence: CourtEvidence[]; onAdd: (ev: CourtEvidence) => void }) {
   if (evidence.length === 0) return null;
   return (
     <Card tone="accent">
@@ -577,11 +716,19 @@ function SupplementCard({ evidence, onAdd }: { evidence: Evidence[]; onAdd: (ev:
 }
 
 /** 對話區的一則項目 */
-function ChatItemView({ item }: { item: ChatItem }) {
+function ChatItemView({
+  item,
+  speakers,
+  myRole,
+}: {
+  item: ChatItem;
+  speakers: Partial<Record<CourtSpeaker, { name: string; avatar: string }>>;
+  myRole: Role;
+}) {
   switch (item.kind) {
     case 'turn': {
-      if (item.turn.speaker === 'plaintiff') return <MyMessage text={item.turn.text} />;
-      const who = SPEAKERS[item.turn.speaker] ?? { name: item.turn.speaker, avatar: '庭' };
+      if (item.turn.speaker === myRole) return <MyMessage text={item.turn.text} />;
+      const who = speakers[item.turn.speaker] ?? { name: item.turn.speaker, avatar: '庭' };
       return <NpcMessage name={item.showName ? who.name : undefined} avatarText={who.avatar} text={item.turn.text} />;
     }
     case 'warning':
@@ -612,7 +759,7 @@ function ProcedureSummary({ stats }: { stats: ProcedureStats }) {
           `這次收到 ${stats.warnings} 次程序提醒，最常見的是「${top ?? '其他'}」。`,
           '每個階段開始時先看目標卡，照「你可以」的內容發言，就能少犯錯。',
         ];
-  return <SummaryCard title="程序表現小結" points={points} source="civil.json 程序規格（教學簡化，待專家審核）" />;
+  return <SummaryCard title="程序表現小結" points={points} source="程序規格（教學簡化，待專家審核）" />;
 }
 
 export default CourtPage;

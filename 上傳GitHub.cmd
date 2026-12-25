@@ -6,7 +6,7 @@ if not exist .git git init
 git config user.name "tingshangjian"
 git config user.email "tingshangjian@users.noreply.github.com"
 git add .
-git commit -m "庭上見：第5組 F11/F13 單人模擬法庭"
+git commit -m "第5組 F11/F13 更新：被告模式、結束後詢問評分"
 git branch -M main
 git remote remove origin 2>nul
 git remote add origin https://tingshangjian@github.com/tingshangjian/tingshangjian-g5.git
